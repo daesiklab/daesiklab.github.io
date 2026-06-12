@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""daesik.dev 빌드 스크립트.
+"""한 호수(號數) 블로그 — 시스템 전부가 이 파일 하나다.
 
-헌법: 산출물은 셋으로 고정한다 — ① 글 페이지(pandoc 변환) ② 목록(index.html)
-③ 피드+sitemap(atom.xml, sitemap.xml). 입력 검증·--drafts·static 복사는 이 셋의
-부속이다. 새 산출물·새 입력 형식·새 옵션은 기본 거절. 욕심은 글로 쓴다.
-
-사용법:   python3 build.py            # posts/ 빌드
-         python3 build.py --drafts   # drafts/ 포함(목록에 draft 표시, 피드 제외)
+글쓰기:   posts/슬러그.md 하나 만들고 → python3 build.py
+초안:     drafts/에 두면 `--drafts` 빌드에서만 보인다
 미리보기: python3 -m http.server -d public
+배포:     python3 build.py deploy  (소스 push + public/을 pages 브랜치로 force-push)
 
-주의: index의 머리/꼬리는 이 파일의 PAGE_HEAD/PAGE_FOOT에 있다.
-template.html의 <head> 구조를 고치면 여기도 같이 고칠 것.
-(사이트명·폰트 URL은 아래 상수가 유일한 원본이고 템플릿엔 변수로 들어간다.)
+헌법: 산출물은 셋 — ①글 페이지 ②목록 ③피드+sitemap. 그 밖의 기능은 기본 거절.
+빌드가 죽어도 산출물이 순수 HTML이므로 그날부터 손으로 고쳐도 블로그는 산다.
 """
 import html
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+# ── 사이트 (새 사이트에 쓸 때 여기만 바꾼다) ─────────────────────────────
 SITE_URL = "https://daesik.dev"
 SITE_TITLE = "daesik.dev"
 AUTHOR = "daesik"
 TZ = "+09:00"
+
 LANGS = ("ko", "en", "ja")
-RESERVED = {"index", "atom", "sitemap", "style", "robots", "favicon", "og"}
+RESERVED = {"index", "atom", "sitemap", "robots", "favicon", "og"}
 FONTS_URL = ("https://fonts.googleapis.com/css2"
              "?family=IBM+Plex+Mono:ital,wght@0,400;0,700;1,400"
              "&family=IBM+Plex+Sans+JP:wght@400;700"
@@ -36,39 +36,189 @@ FONTS_URL = ("https://fonts.googleapis.com/css2"
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "public"
 
-PAGE_HEAD = f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
+# ── 디자인 전부 ──────────────────────────────────────────────────────────
+# 한 호수: 활자 크기는 사실상 하나(17px). 위계는 굵기·농담·여백 세 축으로만.
+# 예외는 모노(날짜·코드)의 광학 보정 0.94em — 위계가 아니라 회색도 맞춤.
+# 수치 근거: 한글 17px·행간 1.7·한 줄 30~40자(660px), keep-all은 한국어만
+# (일본어에 켜면 줄바꿈이 사라진다), 왼끝맞춤 고정.
+CSS = """\
+:root {
+  --bg: #ffffff;
+  --ink: #1d1d1f;
+  --ink-soft: #6e6e75; /* 코드 배경 위에서도 WCAG AA를 넘는 하한 */
+  --rule: #e8e8e6;
+  --accent: #0f62fe; /* 링크 색 — 이 변수 하나로 전체 교체 */
+  --code-bg: #f5f5f3;
+  --sans: "IBM Plex Sans", "IBM Plex Sans KR", "IBM Plex Sans JP",
+          -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --sans-ja: "IBM Plex Sans", "IBM Plex Sans JP", "IBM Plex Sans KR",
+          -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "D2Coding", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141417;
+    --ink: #d9d9d5;
+    --ink-soft: #8e8e94;
+    --rule: #2b2b2f;
+    --accent: #6fa3ff;
+    --code-bg: #1e1e22;
+  }
+}
+
+html { font-size: 17px; }
+body {
+  max-width: 700px; /* 패딩 40 제외 본문 660px ≈ 한글 한 줄 35자 */
+  margin: 0 auto;
+  padding: 0 20px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+/* 언어별 조정 — body에만 걸어 상속시킨다 (:lang을 모든 요소에 걸면
+   specificity (0,1,0)이 code·h1 같은 요소 규칙을 전부 이겨버린다) */
+body:lang(ko), body:lang(ja) { line-height: 1.7; }
+body:lang(ko) { word-break: keep-all; letter-spacing: -0.01em; }
+body:lang(ja) { font-family: var(--sans-ja); } /* 한자 자형이 일본 폰트에서 */
+[lang="ja"] { font-family: var(--sans-ja); word-break: normal; } /* 인라인 인용: keep-all 상속 차단 */
+[lang="ko"] { word-break: keep-all; }
+::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+/* 머리: 홈은 이름이 굵은 첫 줄, 글 페이지는 흐린 귀환 줄 */
+.masthead { margin: 3.2rem 0 0; font-weight: 700; }
+.masthead a { color: var(--ink); text-decoration: none; }
+.crumb { margin: 3.2rem 0 0; }
+.crumb a { color: var(--ink-soft); text-decoration: none; }
+.crumb a:hover { color: var(--ink); }
+
+/* 글 — 제목도 본문 크기, 굵기와 여백이 위계의 전부 */
+article { margin-top: 3rem; }
+article h1 { margin: 0; font-size: 1em; }
+.meta { margin: 0.15rem 0 2.4rem; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
+article h2 { margin: 2.6em 0 0.8em; font-size: 1em; }
+article h3 { margin: 2em 0 0.6em; font-size: 1em; color: var(--ink-soft); } /* 한 층 더는 농담으로 */
+p { margin: 0 0 1.5em; }
+ul, ol { margin: 0 0 1.5em; padding-left: 1.5em; }
+li { margin-bottom: 0.35em; }
+li > ul, li > ol { margin: 0.35em 0 0; }
+
+article a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-underline-offset: 0.18em;
+}
+article a:hover { text-decoration-color: var(--accent); }
+
+blockquote { margin: 0 0 1.5em; padding-left: 1.1em; border-left: 2px solid var(--rule); color: var(--ink-soft); }
+hr { margin: 2.6em auto; border: 0; border-top: 1px solid var(--rule); width: 38%; }
+img { max-width: 100%; height: auto; }
+
+code, pre { font-family: var(--mono); font-size: 0.94em; letter-spacing: 0; }
+code { background: var(--code-bg); padding: 0.12em 0.34em; border-radius: 4px; }
+pre { margin: 0 0 1.5em; padding: 1em 1.2em; background: var(--code-bg); border-radius: 6px; overflow-x: auto; line-height: 1.55; }
+pre code { font-size: 1em; background: none; padding: 0; }
+
+.katex-display { overflow-x: auto; overflow-y: hidden; } /* 긴 수식이 모바일에서 터지지 않게 */
+table { margin: 0 0 1.5em; border-collapse: collapse; display: block; overflow-x: auto; }
+th, td { padding: 0.4em 0.9em 0.4em 0; border-bottom: 1px solid var(--rule); text-align: left; }
+th { color: var(--ink-soft); font-weight: 400; }
+
+.footnotes { margin-top: 3rem; color: var(--ink-soft); } /* 크기는 같고 농담만 물러난다 */
+.footnotes hr { width: 38%; margin: 0 0 1.2em; }
+.footnotes p { margin-bottom: 0.5em; }
+
+/* 글 목록 */
+.index { margin-top: 2.8rem; }
+h2.year { margin: 2.2rem 0 0.55rem; font-family: var(--mono); font-size: 0.94em; font-weight: 400; color: var(--ink-soft); }
+ul.posts { margin: 0; padding: 0; list-style: none; }
+ul.posts li { display: flex; gap: 1rem; align-items: baseline; padding: 0.3rem 0; }
+ul.posts time { flex: none; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
+ul.posts a { color: var(--ink); text-decoration: none; min-width: 0; }
+ul.posts a:hover { color: var(--accent); }
+.draft-tag { flex: none; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
+
+/* 꼬리 */
+footer.site { margin: 5.5rem 0 3rem; color: var(--ink-soft); display: flex; gap: 1.2rem; }
+footer.site a { color: inherit; text-decoration: none; }
+footer.site a:hover { color: var(--ink); }
+"""
+
+FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+           "%3Crect width='64' height='64' rx='12' fill='%231d1d1f'/%3E"
+           "%3Ctext x='32' y='46' font-family='ui-monospace,monospace' font-size='38'"
+           " fill='%23fff' text-anchor='middle'%3Ed%3C/text%3E%3C/svg%3E")
+
+HEAD_COMMON = ("""<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{SITE_TITLE}</title>
+<link rel="icon" href=\"""" + FAVICON + """\">
+<link rel="alternate" type="application/atom+xml" title=\"""" + SITE_TITLE + """\" href="/atom.xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href=\"""" + FONTS_URL + """\">
+<style>
+""" + CSS + "</style>")
+
+FOOTER = (f'<footer class="site">\n<a href="/">{SITE_TITLE}</a>\n'
+          '<a href="/atom.xml">feed</a>\n</footer>')
+
+# 글 페이지 (pandoc 템플릿 — $변수$는 pandoc 문법)
+POST_TEMPLATE = ("""<!DOCTYPE html>
+<html lang="$lang$">
+<head>
+<title>$title$ · """ + SITE_TITLE + """</title>
+""" + HEAD_COMMON + """
+$if(description)$
+<meta name="description" content="$description$">
+<meta property="og:description" content="$description$">
+$endif$
+<meta property="og:type" content="article">
+<meta property="og:title" content="$title$">
+<meta property="og:url" content=\"""" + SITE_URL + """/$slug$.html">
+<meta property="og:site_name" content=\"""" + SITE_TITLE + """\">
+<meta property="og:image" content=\"""" + SITE_URL + """/og.png">
+<link rel="canonical" href=\"""" + SITE_URL + """/$slug$.html">
+$if(highlighting-css)$
+<style>
+$highlighting-css$
+</style>
+$endif$
+$math$
+</head>
+<body>
+<p class="crumb"><a href="/">""" + SITE_TITLE + """</a></p>
+<main>
+<article>
+<h1>$title$</h1>
+<p class="meta"><time datetime="$date$">$date$</time>$if(updated)$ · updated <time datetime="$updated$">$updated$</time>$endif$</p>
+$body$
+</article>
+</main>
+""" + FOOTER + """
+</body>
+</html>
+""")
+
+
+def page_index(rows):
+    return ("<!DOCTYPE html>\n<html lang=\"ko\">\n<head>\n"
+            + f"<title>{SITE_TITLE}</title>\n" + HEAD_COMMON + f"""
 <meta property="og:type" content="website">
 <meta property="og:title" content="{SITE_TITLE}">
 <meta property="og:url" content="{SITE_URL}/">
 <meta property="og:image" content="{SITE_URL}/og.png">
 <link rel="canonical" href="{SITE_URL}/">
-<link rel="icon" href="/favicon.svg">
-<link rel="stylesheet" href="/style.css">
-<link rel="alternate" type="application/atom+xml" title="{SITE_TITLE}" href="/atom.xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="{FONTS_URL}">
 </head>
 <body>
 <p class="masthead"><a href="/">{SITE_TITLE}</a></p>
 <main class="index">
-"""
-
-PAGE_FOOT = f"""</main>
-<footer class="site">
-<a href="/">{SITE_TITLE}</a>
-<a href="/atom.xml">feed</a>
-</footer>
-</body>
-</html>
-"""
+""" + rows + "\n</main>\n" + FOOTER + "\n</body>\n</html>\n")
 
 
+# ── 입력 ─────────────────────────────────────────────────────────────────
 def front_matter(path):
     if not re.fullmatch(r"[a-z0-9-]+", path.stem):
         sys.exit(f"{path}: 파일명(슬러그)은 영문 소문자·숫자·하이픈만 — URL·NFC/NFD 문제를 막는다")
@@ -105,22 +255,6 @@ def front_matter(path):
     meta["url"] = f"{SITE_URL}/{path.stem}.html"
     meta["_path"] = path
     return meta
-
-
-def pandoc(src, lang, extra=(), output=None):
-    # east_asian_line_breaks는 일본어 전용 — 한국어에 켜면 하드랩된 줄의 띄어쓰기가 삭제된다
-    fmt = "markdown+east_asian_line_breaks" if lang == "ja" else "markdown"
-    cmd = ["pandoc", str(src), "--from", fmt, "--wrap=none",
-           "--katex=/katex/", "--syntax-highlighting=monochrome", *extra]
-    try:
-        if output:
-            subprocess.run(cmd + ["--output", str(output)], check=True)
-            return None
-        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
-    except subprocess.CalledProcessError as e:
-        if e.stderr:
-            sys.stderr.write(e.stderr)
-        sys.exit(f"{src}: pandoc 변환 실패")
 
 
 def git_updated():
@@ -164,14 +298,35 @@ def resolve_updated(posts):
             p["updated"] = ds[-1]
 
 
+# ── 변환 ─────────────────────────────────────────────────────────────────
+def pandoc(src, lang, extra=(), output=None):
+    # east_asian_line_breaks는 일본어 전용 — 한국어에 켜면 하드랩된 줄의 띄어쓰기가 삭제된다
+    fmt = "markdown+east_asian_line_breaks" if lang == "ja" else "markdown"
+    cmd = ["pandoc", str(src), "--from", fmt, "--wrap=none",
+           "--katex=/katex/", "--syntax-highlighting=monochrome", *extra]
+    try:
+        if output:
+            subprocess.run(cmd + ["--output", str(output)], check=True)
+            return None
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as e:
+        if e.stderr:
+            sys.stderr.write(e.stderr)
+        sys.exit(f"{src}: pandoc 변환 실패")
+
+
 def build_pages(posts):
-    for p in posts:
-        extra = ["--standalone", "--template", str(ROOT / "template.html"),
-                 "-V", f"slug={p['slug']}", "-V", f"site-url={SITE_URL}",
-                 "-V", f"site-title={SITE_TITLE}", "-V", f"fonts-url={FONTS_URL}"]
-        if "updated" in p:
-            extra += ["-V", f"updated={p['updated']}"]
-        pandoc(p["_path"], p["lang"], extra=extra, output=OUT / (p["slug"] + ".html"))
+    tpl = tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8")
+    tpl.write(POST_TEMPLATE)
+    tpl.close()
+    try:
+        for p in posts:
+            extra = ["--standalone", "--template", tpl.name, "-V", f"slug={p['slug']}"]
+            if "updated" in p:
+                extra += ["-V", f"updated={p['updated']}"]
+            pandoc(p["_path"], p["lang"], extra=extra, output=OUT / (p["slug"] + ".html"))
+    finally:
+        os.unlink(tpl.name)
 
 
 def build_index(posts):
@@ -189,7 +344,7 @@ def build_index(posts):
                     f'<a href="/{p["slug"]}.html"{lang}>{html.escape(p["title"])}</a>{draft}</li>')
     if year:
         rows.append("</ul>")
-    (OUT / "index.html").write_text(PAGE_HEAD + "\n".join(rows) + "\n" + PAGE_FOOT, encoding="utf-8")
+    (OUT / "index.html").write_text(page_index("\n".join(rows)), encoding="utf-8")
 
 
 def rfc3339(d):
@@ -232,10 +387,25 @@ def build_sitemap(posts):
             + (f"<lastmod>{last}</lastmod>" if last else "") + "</url>"]
     urls += [f"<url><loc>{p['url']}</loc><lastmod>{p.get('updated', p['date'])}</lastmod></url>"
              for p in posts]
-    sitemap = ('<?xml version="1.0" encoding="utf-8"?>\n'
-               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-               + "\n".join(urls) + "\n</urlset>\n")
-    (OUT / "sitemap.xml").write_text(sitemap, encoding="utf-8")
+    (OUT / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(urls) + "\n</urlset>\n", encoding="utf-8")
+
+
+# ── 배포 (Codeberg Pages: public/을 pages 브랜치로 단일 커밋 force-push) ──
+def deploy():
+    repo = os.environ.get("PAGES_REPO") or subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "push", "origin", "HEAD"], cwd=ROOT, check=True)
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copytree(OUT, tmp, dirs_exist_ok=True)
+    for cmd in (["git", "init", "-q", "-b", "pages"], ["git", "add", "-A"],
+                ["git", "commit", "-qm", "deploy"], ["git", "push", "-qf", repo, "pages"]):
+        subprocess.run(cmd, cwd=tmp, check=True)
+    shutil.rmtree(tmp)
+    print("deployed.")
 
 
 def main():
@@ -243,20 +413,21 @@ def main():
 
     # 검증을 전부 통과한 뒤에만 기존 산출물을 지운다
     posts = [front_matter(p) for p in sorted((ROOT / "posts").glob("*.md"))]
-    if with_drafts:
+    if with_drafts and (ROOT / "drafts").exists():
         posts += [front_matter(p) | {"_draft": True} for p in sorted((ROOT / "drafts").glob("*.md"))]
     slugs = [p["slug"] for p in posts]
     if len(slugs) != len(set(slugs)):
         sys.exit(f"슬러그 중복: {sorted(s for s in slugs if slugs.count(s) > 1)}")
-    if (ROOT / "static" / "style.css").exists():
-        sys.exit("static/style.css는 루트 style.css와 충돌한다 — 하나만 두라")
     posts.sort(key=lambda p: (p["date"], p["slug"]), reverse=True)
     resolve_updated(posts)
 
     if OUT.exists():
         shutil.rmtree(OUT)
-    shutil.copytree(ROOT / "static", OUT)
-    shutil.copy(ROOT / "style.css", OUT / "style.css")
+    if (ROOT / "static").exists():
+        shutil.copytree(ROOT / "static", OUT)
+    else:
+        OUT.mkdir()
+    (OUT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
     build_pages(posts)
     build_index(posts)
     published = [p for p in posts if not p.get("_draft")]
@@ -264,6 +435,8 @@ def main():
     build_sitemap(published)
     print(f"빌드 완료: 글 {len(published)}편"
           + (f" + 초안 {len(posts) - len(published)}편" if with_drafts else "") + " → public/")
+    if "deploy" in sys.argv:
+        deploy()
 
 
 if __name__ == "__main__":
