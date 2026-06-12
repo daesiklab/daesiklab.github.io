@@ -26,6 +26,7 @@ TZ = "+09:00"
 
 LANGS = ("ko", "en", "ja")
 RESERVED = {"index", "atom", "sitemap", "robots", "favicon", "og"}
+KATEX_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"  # 수식 페이지에만 로드됨
 FONTS_URL = ("https://fonts.googleapis.com/css2"
              "?family=IBM+Plex+Mono:ital,wght@0,400;0,700;1,400"
              "&family=IBM+Plex+Sans+JP:wght@400;700"
@@ -165,6 +166,10 @@ HEAD_COMMON = ("""<meta charset="utf-8">
 FOOTER = (f'<footer class="site">\n<a href="/">{SITE_TITLE}</a>\n'
           '<a href="/atom.xml">feed</a>\n</footer>')
 
+# 공유 카드는 선택사항 — static/og.png를 두면 태그가 생기고, 없으면 조용히 생략
+OG_IMG = (f'\n<meta property="og:image" content="{SITE_URL}/og.png">'
+          if (ROOT / "static" / "og.png").exists() else "")
+
 # 글 페이지 (pandoc 템플릿 — $변수$는 pandoc 문법)
 POST_TEMPLATE = ("""<!DOCTYPE html>
 <html lang="$lang$">
@@ -178,8 +183,7 @@ $endif$
 <meta property="og:type" content="article">
 <meta property="og:title" content="$title$">
 <meta property="og:url" content=\"""" + SITE_URL + """/$slug$.html">
-<meta property="og:site_name" content=\"""" + SITE_TITLE + """\">
-<meta property="og:image" content=\"""" + SITE_URL + """/og.png">
+<meta property="og:site_name" content=\"""" + SITE_TITLE + """\">""" + OG_IMG + """
 <link rel="canonical" href=\"""" + SITE_URL + """/$slug$.html">
 $if(highlighting-css)$
 <style>
@@ -208,8 +212,7 @@ def page_index(rows):
             + f"<title>{SITE_TITLE}</title>\n" + HEAD_COMMON + f"""
 <meta property="og:type" content="website">
 <meta property="og:title" content="{SITE_TITLE}">
-<meta property="og:url" content="{SITE_URL}/">
-<meta property="og:image" content="{SITE_URL}/og.png">
+<meta property="og:url" content="{SITE_URL}/">{OG_IMG}
 <link rel="canonical" href="{SITE_URL}/">
 </head>
 <body>
@@ -303,7 +306,7 @@ def pandoc(src, lang, extra=(), output=None):
     # east_asian_line_breaks는 일본어 전용 — 한국어에 켜면 하드랩된 줄의 띄어쓰기가 삭제된다
     fmt = "markdown+east_asian_line_breaks" if lang == "ja" else "markdown"
     cmd = ["pandoc", str(src), "--from", fmt, "--wrap=none",
-           "--katex=/katex/", "--syntax-highlighting=monochrome", *extra]
+           f"--katex={KATEX_URL}", "--syntax-highlighting=monochrome", *extra]
     try:
         if output:
             subprocess.run(cmd + ["--output", str(output)], check=True)

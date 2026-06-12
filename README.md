@@ -1,18 +1,18 @@
 # 한 호수(號數) — 미니멀 다국어 블로그
 
-심플하고 보기 편한 다국어(한·영·일) 정적 블로그. **시스템은 build.py 한 파일이다** — 디자인(CSS)·템플릿·빌드·배포가 전부 그 안에 있고, 산출물은 순수 HTML이라 빌드가 죽어도 손으로 고치면 블로그는 산다.
+심플하고 보기 편한 다국어(한·영·일) 정적 블로그. **시스템은 build.py 한 파일**이고 레포는 전부 텍스트다 — 디자인(CSS)·템플릿·빌드·배포가 그 안에 있고, 산출물은 순수 HTML이라 빌드가 죽어도 손으로 고치면 블로그는 산다.
 
 디자인 문법 **한 호수**: 사이트 전체에 활자 크기가 사실상 하나(17px). 제목도 본문 크기이고, 위계는 굵기(400/700)·농담(ink/ink-soft)·여백으로만 말한다. 유일한 예외는 모노(날짜·코드)의 광학 보정 0.94em.
 
 ```
-build.py   시스템 전부 (이 안의 상수·CSS만 고치면 된다)
+build.py   시스템 전부 (상수·CSS도 이 안)
 posts/     글. 파일명 = 슬러그 = URL (소문자 영문·숫자·하이픈)
-drafts/    초안 (만들면 --drafts 빌드에서만 보임)
-static/    katex/(수식), og.png(공유 카드), 이미지
+drafts/    초안 — 만들면 --drafts 빌드에서만 보임 (선택)
+static/    이미지·og.png — 필요할 때 만들면 그대로 복사됨 (선택)
 public/    산출물 (생성됨)
 ```
 
-의존은 둘: pandoc 단일 바이너리(v3.10 검증)와 Google Fonts(죽어도 시스템 폰트로 읽힘).
+의존: pandoc 단일 바이너리(v3.10 검증) + 웹폰트·KaTeX CDN(죽어도 글은 시스템 폰트로 읽힌다).
 
 ## 쓰기
 
@@ -24,7 +24,7 @@ lang: ko                    # ko | en | ja — 폰트·행간·줄바꿈이 따�
 ---
 
 본문. 소제목은 ## 부터. 수식 $..$ (KaTeX). 통화 $는 \$로 이스케이프.
-다른 언어 인용은 <span lang="ja">…</span>.
+다른 언어 인용은 <span lang="ja">…</span>. 이미지는 static/에 두고 ![](/파일명).
 ```
 
 ```sh
@@ -43,7 +43,7 @@ python3 build.py deploy     # 소스 push + public/을 pages 브랜치로
 ## 새 사이트 체크리스트
 
 1. build.py 상단 상수 (SITE_URL·SITE_TITLE·AUTHOR)
-2. static/og.png 재생성 (1200×630)
+2. (선택) 공유 카드: `static/og.png`(1200×630)를 두면 og:image가 자동으로 붙는다
 3. Codeberg: repo 만들고 `git remote add origin …` → `python3 build.py deploy`
    - Pages는 public repo만 서빙. 초안을 숨기려면 소스는 private, 산출물만 별도 public repo로: `PAGES_REPO=… python3 build.py deploy`
    - 커스텀 도메인: pages 브랜치 루트 `.domains` 파일 + CNAME
