@@ -55,7 +55,7 @@ PAGE_HEAD = f"""<!DOCTYPE html>
 <link rel="stylesheet" href="{FONTS_URL}">
 </head>
 <body>
-<header class="site"><a href="/">{SITE_TITLE}</a></header>
+<p class="masthead"><a href="/">{SITE_TITLE}</a></p>
 <main class="index">
 """
 
@@ -123,13 +123,55 @@ def pandoc(src, lang, extra=(), output=None):
         sys.exit(f"{src}: pandoc 변환 실패")
 
 
+def git_updated():
+    """글 파일별 '고친 날들'(YYYY-MM-DD 집합)을 git 한 번 호출로 수집.
+    rename은 alias 사슬로 추적(--follow의 O(글×커밋) 비용 회피). git 없으면 {}."""
+    try:
+        out = subprocess.run(
+            ["git", "log", "--find-renames=40%", "--no-merges",
+             "--name-status", "--date=short", "--format=%x01%ad"],
+            cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    days, alias = {}, {}  # alias: 과거 경로 → 현재 경로 (로그는 최신→과거 순)
+    for block in out.split("\x01"):
+        lines = block.strip().splitlines()
+        if not lines:
+            continue
+        day, *entries = lines
+        for e in entries:
+            parts = e.split("\t")
+            if parts[0][:1] == "R" and len(parts) == 3:
+                cur = alias.get(parts[2], parts[2])
+                alias[parts[1]] = cur
+                if parts[0] != "R100":  # 순수 이동은 '고침'이 아니다
+                    days.setdefault(cur, set()).add(day)
+            elif parts[0][:1] in "AM" and len(parts) == 2:
+                cur = alias.get(parts[1], parts[1])
+                days.setdefault(cur, set()).add(day)
+    return days
+
+
+def resolve_updated(posts):
+    """updated가 front matter에 없으면 git에서 도출 — 서로 다른 날의 손질이
+    2번 이상이고 마지막 손질이 작성일보다 뒤일 때만 (첫 커밋은 '씀'이지 '고침'이 아니다)."""
+    gitdays = git_updated()
+    for p in posts:
+        if "updated" in p:
+            continue
+        ds = sorted(gitdays.get(p["_path"].relative_to(ROOT).as_posix(), ()))
+        if len(ds) >= 2 and ds[-1] > p["date"]:
+            p["updated"] = ds[-1]
+
+
 def build_pages(posts):
     for p in posts:
-        pandoc(p["_path"], p["lang"],
-               extra=["--standalone", "--template", str(ROOT / "template.html"),
-                      "-V", f"slug={p['slug']}", "-V", f"site-url={SITE_URL}",
-                      "-V", f"site-title={SITE_TITLE}", "-V", f"fonts-url={FONTS_URL}"],
-               output=OUT / (p["slug"] + ".html"))
+        extra = ["--standalone", "--template", str(ROOT / "template.html"),
+                 "-V", f"slug={p['slug']}", "-V", f"site-url={SITE_URL}",
+                 "-V", f"site-title={SITE_TITLE}", "-V", f"fonts-url={FONTS_URL}"]
+        if "updated" in p:
+            extra += ["-V", f"updated={p['updated']}"]
+        pandoc(p["_path"], p["lang"], extra=extra, output=OUT / (p["slug"] + ".html"))
 
 
 def build_index(posts):
@@ -142,11 +184,9 @@ def build_index(posts):
             rows.append(f'<h2 class="year">{y}</h2>\n<ul class="posts">')
             year = y
         lang = f' lang="{p["lang"]}"' if p["lang"] != "ko" else ""
-        tags = "".join(
-            f' <span class="lang-tag">{t}</span>'
-            for t in ([p["lang"]] if p["lang"] != "ko" else []) + (["draft"] if p.get("_draft") else []))
+        draft = ' <span class="draft-tag">draft</span>' if p.get("_draft") else ""
         rows.append(f'<li><time datetime="{p["date"]}">{p["date"][5:]}</time>'
-                    f'<a href="/{p["slug"]}.html"{lang}>{html.escape(p["title"])}</a>{tags}</li>')
+                    f'<a href="/{p["slug"]}.html"{lang}>{html.escape(p["title"])}</a>{draft}</li>')
     if year:
         rows.append("</ul>")
     (OUT / "index.html").write_text(PAGE_HEAD + "\n".join(rows) + "\n" + PAGE_FOOT, encoding="utf-8")
@@ -211,6 +251,7 @@ def main():
     if (ROOT / "static" / "style.css").exists():
         sys.exit("static/style.css는 루트 style.css와 충돌한다 — 하나만 두라")
     posts.sort(key=lambda p: (p["date"], p["slug"]), reverse=True)
+    resolve_updated(posts)
 
     if OUT.exists():
         shutil.rmtree(OUT)
