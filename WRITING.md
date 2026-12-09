@@ -23,7 +23,7 @@ python3 -m http.server -d public
 print("hello")
 ```
 
-![캡션](/img/파일.png)
+![캡션](파일.png)
 
 $e^{i\pi} + 1 = 0$
 

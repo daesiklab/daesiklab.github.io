@@ -321,6 +321,10 @@ def main():
         shutil.copytree(ROOT / "static", OUT)
     else:
         OUT.mkdir()
+    for d in ["posts"] + ["drafts"] * with_drafts:  # 글 옆에 둔 이미지·첨부파일은 그대로 복사
+        for f in (ROOT / d).glob("*"):
+            if f.is_file() and f.suffix != ".md":
+                shutil.copy(f, OUT / f.name)
     (OUT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
     build_pages(posts)
     build_index(posts)
