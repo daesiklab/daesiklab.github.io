@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """한 호수(號數) 블로그 — 시스템 전부가 이 파일 하나다.
 
-글쓰기:   posts/슬러그.md 하나 만들고 → python3 build.py
+글쓰기:   python3 build.py new 제목 → posts/<id>.md 생김 → 쓰고 → python3 build.py
+          (id·hash는 빌드가 새김. 본문이 바뀌면 updated=그날)
 초안:     drafts/에 두면 `--drafts` 빌드에서만 보인다
 미리보기: python3 -m http.server -d public
 배포:     python3 build.py deploy  (소스 push + public/을 pages 브랜치로 force-push)
@@ -9,13 +10,16 @@
 헌법: 산출물은 셋 — ①글 페이지 ②목록 ③피드+sitemap. 그 밖의 기능은 기본 거절.
 빌드가 죽어도 산출물이 순수 HTML이므로 그날부터 손으로 고쳐도 블로그는 산다.
 """
+import hashlib
 import html
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 
 # ── 사이트 (새 사이트에 쓸 때 여기만 바꾼다) ─────────────────────────────
@@ -27,12 +31,6 @@ TZ = "+09:00"
 LANGS = ("ko", "en", "ja")
 RESERVED = {"index", "atom", "sitemap", "robots", "favicon", "og"}
 KATEX_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"  # 수식 페이지에만 로드됨
-FONTS_URL = ("https://fonts.googleapis.com/css2"
-             "?family=IBM+Plex+Mono:ital,wght@0,400;0,700;1,400"
-             "&family=IBM+Plex+Sans+JP:wght@400;700"
-             "&family=IBM+Plex+Sans+KR:wght@400;700"
-             "&family=IBM+Plex+Sans:ital,wght@0,400;0,700;1,400"
-             "&display=swap")
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "public"
@@ -43,109 +41,22 @@ OUT = ROOT / "public"
 # 수치 근거: 한글 17px·행간 1.7·한 줄 30~40자(660px), keep-all은 한국어만
 # (일본어에 켜면 줄바꿈이 사라진다), 왼끝맞춤 고정.
 CSS = """\
-:root {
-  --bg: #ffffff;
-  --ink: #1d1d1f;
-  --ink-soft: #6e6e75; /* 코드 배경 위에서도 WCAG AA를 넘는 하한 */
-  --rule: #e8e8e6;
-  --accent: #0f62fe; /* 링크 색 — 이 변수 하나로 전체 교체 */
-  --code-bg: #f5f5f3;
-  --sans: "IBM Plex Sans", "IBM Plex Sans KR", "IBM Plex Sans JP",
-          -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
-  --sans-ja: "IBM Plex Sans", "IBM Plex Sans JP", "IBM Plex Sans KR",
-          -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, "D2Coding", monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141417;
-    --ink: #d9d9d5;
-    --ink-soft: #8e8e94;
-    --rule: #2b2b2f;
-    --accent: #6fa3ff;
-    --code-bg: #1e1e22;
-  }
-}
-
-html { font-size: 17px; }
-body {
-  max-width: 700px; /* 패딩 40 제외 본문 660px ≈ 한글 한 줄 35자 */
-  margin: 0 auto;
-  padding: 0 20px;
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--sans);
-  line-height: 1.6;
-  overflow-wrap: break-word;
-}
-/* 언어별 조정 — body에만 걸어 상속시킨다 (:lang을 모든 요소에 걸면
-   specificity (0,1,0)이 code·h1 같은 요소 규칙을 전부 이겨버린다) */
-body:lang(ko), body:lang(ja) { line-height: 1.7; }
-body:lang(ko) { word-break: keep-all; letter-spacing: -0.01em; }
-body:lang(ja) { font-family: var(--sans-ja); } /* 한자 자형이 일본 폰트에서 */
-[lang="ja"] { font-family: var(--sans-ja); word-break: normal; } /* 인라인 인용: keep-all 상속 차단 */
-[lang="ko"] { word-break: keep-all; }
-::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); }
-
-/* 머리: 홈은 이름이 굵은 첫 줄, 글 페이지는 흐린 귀환 줄 */
-.masthead { margin: 3.2rem 0 0; font-weight: 700; }
-.masthead a { color: var(--ink); text-decoration: none; }
-.crumb { margin: 3.2rem 0 0; }
-.crumb a { color: var(--ink-soft); text-decoration: none; }
-.crumb a:hover { color: var(--ink); }
-
-/* 글 — 제목도 본문 크기, 굵기와 여백이 위계의 전부 */
-article { margin-top: 3rem; }
-article h1 { margin: 0; font-size: 1em; }
-.meta { margin: 0.15rem 0 2.4rem; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
-article h2 { margin: 2.6em 0 0.8em; font-size: 1em; }
-article h3 { margin: 2em 0 0.6em; font-size: 1em; color: var(--ink-soft); } /* 한 층 더는 농담으로 */
-p { margin: 0 0 1.5em; }
-ul, ol { margin: 0 0 1.5em; padding-left: 1.5em; }
-li { margin-bottom: 0.35em; }
-li > ul, li > ol { margin: 0.35em 0 0; }
-
-article a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  text-underline-offset: 0.18em;
-}
-article a:hover { text-decoration-color: var(--accent); }
-
-blockquote { margin: 0 0 1.5em; padding-left: 1.1em; border-left: 2px solid var(--rule); color: var(--ink-soft); }
-hr { margin: 2.6em auto; border: 0; border-top: 1px solid var(--rule); width: 38%; }
-img { max-width: 100%; height: auto; }
-
-code, pre { font-family: var(--mono); font-size: 0.94em; letter-spacing: 0; }
-code { background: var(--code-bg); padding: 0.12em 0.34em; border-radius: 4px; }
-pre { margin: 0 0 1.5em; padding: 1em 1.2em; background: var(--code-bg); border-radius: 6px; overflow-x: auto; line-height: 1.55; }
-pre code { font-size: 1em; background: none; padding: 0; }
-
-.katex-display { overflow-x: auto; overflow-y: hidden; } /* 긴 수식이 모바일에서 터지지 않게 */
-table { margin: 0 0 1.5em; border-collapse: collapse; display: block; overflow-x: auto; }
-th, td { padding: 0.4em 0.9em 0.4em 0; border-bottom: 1px solid var(--rule); text-align: left; }
-th { color: var(--ink-soft); font-weight: 400; }
-
-.footnotes { margin-top: 3rem; color: var(--ink-soft); } /* 크기는 같고 농담만 물러난다 */
-.footnotes hr { width: 38%; margin: 0 0 1.2em; }
-.footnotes p { margin-bottom: 0.5em; }
-
-/* 글 목록 */
-.index { margin-top: 2.8rem; }
-h2.year { margin: 2.2rem 0 0.55rem; font-family: var(--mono); font-size: 0.94em; font-weight: 400; color: var(--ink-soft); }
-ul.posts { margin: 0; padding: 0; list-style: none; }
-ul.posts li { display: flex; gap: 1rem; align-items: baseline; padding: 0.3rem 0; }
-ul.posts time { flex: none; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
-ul.posts a { color: var(--ink); text-decoration: none; min-width: 0; }
-ul.posts a:hover { color: var(--accent); }
-.draft-tag { flex: none; font-family: var(--mono); font-size: 0.94em; color: var(--ink-soft); }
-
-/* 꼬리 */
-footer.site { margin: 5.5rem 0 3rem; color: var(--ink-soft); display: flex; gap: 1.2rem; }
-footer.site a { color: inherit; text-decoration: none; }
-footer.site a:hover { color: var(--ink); }
+body { max-width: 640px; margin: 3rem auto; padding: 0 20px; font: 17px/1.7 system-ui, sans-serif; color: #111; background: #fff; word-break: keep-all; }
+a { color: inherit; }
+.masthead a, .crumb a, ul.posts a, footer.site a { text-decoration: none; }
+.meta, time, h2.year, .draft-tag, footer.site, .footnotes { color: #777; }
+article h1, h2, h3 { font-size: 1em; }
+article { margin-top: 2.5rem; }
+.meta { margin: 0 0 2rem; }
+ul.posts { padding: 0; list-style: none; }
+ul.posts time { display: inline-block; width: 4em; }
+h2.year { font-weight: normal; margin: 2rem 0 .5rem; }
+pre, code { background: #f4f4f4; }
+pre { padding: .8em 1em; overflow-x: auto; }
+figure { margin: 1.5em 0; }
+figcaption { color: #777; font-size: .9em; }
+img { max-width: 100%; }
+footer.site { margin: 4rem 0; display: flex; gap: 1rem; }
 """
 
 FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
@@ -157,14 +68,10 @@ HEAD_COMMON = ("""<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href=\"""" + FAVICON + """\">
 <link rel="alternate" type="application/atom+xml" title=\"""" + SITE_TITLE + """\" href="/atom.xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href=\"""" + FONTS_URL + """\">
 <style>
 """ + CSS + "</style>")
 
-FOOTER = (f'<footer class="site">\n<a href="/">{SITE_TITLE}</a>\n'
-          '<a href="/atom.xml">feed</a>\n</footer>')
+FOOTER = '<footer class="site">\n<a href="/atom.xml">feed</a>\n</footer>'
 
 # 공유 카드는 선택사항 — static/og.png를 두면 태그가 생기고, 없으면 조용히 생략
 OG_IMG = (f'\n<meta property="og:image" content="{SITE_URL}/og.png">'
@@ -193,11 +100,11 @@ $endif$
 $math$
 </head>
 <body>
-<p class="crumb"><a href="/">""" + SITE_TITLE + """</a></p>
+<p class="crumb"><a href="/">←</a></p>
 <main>
 <article>
 <h1>$title$</h1>
-<p class="meta"><time datetime="$date$">$date$</time>$if(updated)$ · updated <time datetime="$updated$">$updated$</time>$endif$</p>
+<p class="meta">created <time datetime="$date$">$date$</time>$if(updated)$ · updated <time datetime="$updated$">$updated$</time>$endif$</p>
 $body$
 </article>
 </main>
@@ -216,12 +123,21 @@ def page_index(rows):
 <link rel="canonical" href="{SITE_URL}/">
 </head>
 <body>
-<p class="masthead"><a href="/">{SITE_TITLE}</a></p>
 <main class="index">
 """ + rows + "\n</main>\n" + FOOTER + "\n</body>\n</html>\n")
 
 
 # ── 입력 ─────────────────────────────────────────────────────────────────
+def stamp(path, text, key, value):
+    """front matter의 key 줄을 value로 바꾸거나(없으면 맨 위에) 넣고 파일에 쓴다."""
+    head, rest = text[3:].split("\n---", 1)
+    lines = [l for l in head.split("\n") if not l.startswith(key + ":")]
+    lines.insert(1, f"{key}: {value}")
+    text = "---" + "\n".join(lines) + "\n---" + rest
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
 def front_matter(path):
     if not re.fullmatch(r"[a-z0-9-]+", path.stem):
         sys.exit(f"{path}: 파일명(슬러그)은 영문 소문자·숫자·하이픈만 — URL·NFC/NFD 문제를 막는다")
@@ -254,51 +170,20 @@ def front_matter(path):
     for key in ("date", "updated"):
         if key in meta and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", meta[key]):
             sys.exit(f"{path}: {key}는 YYYY-MM-DD 형식 (지금: {meta[key]!r})")
-    meta["slug"] = path.stem
-    meta["url"] = f"{SITE_URL}/{path.stem}.html"
+    # 빌드가 파일에 직접 새긴다: id(처음 한 번, 영구), hash(본문 지문) — 본문이 바뀌면 updated=오늘
+    body_hash = hashlib.sha256(text[3:].split("\n---", 1)[1].encode()).hexdigest()[:12]
+    if "id" not in meta:
+        meta["id"] = secrets.token_hex(4)
+        text = stamp(path, text, "id", meta["id"])
+    if meta.get("hash") != body_hash:
+        if "hash" in meta:
+            meta["updated"] = date.today().isoformat()
+            text = stamp(path, text, "updated", meta["updated"])
+        text = stamp(path, text, "hash", body_hash)
+    meta["slug"] = meta["id"]
+    meta["url"] = f"{SITE_URL}/{meta['id']}.html"
     meta["_path"] = path
     return meta
-
-
-def git_updated():
-    """글 파일별 '고친 날들'(YYYY-MM-DD 집합)을 git 한 번 호출로 수집.
-    rename은 alias 사슬로 추적(--follow의 O(글×커밋) 비용 회피). git 없으면 {}."""
-    try:
-        out = subprocess.run(
-            ["git", "log", "--find-renames=40%", "--no-merges",
-             "--name-status", "--date=short", "--format=%x01%ad"],
-            cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return {}
-    days, alias = {}, {}  # alias: 과거 경로 → 현재 경로 (로그는 최신→과거 순)
-    for block in out.split("\x01"):
-        lines = block.strip().splitlines()
-        if not lines:
-            continue
-        day, *entries = lines
-        for e in entries:
-            parts = e.split("\t")
-            if parts[0][:1] == "R" and len(parts) == 3:
-                cur = alias.get(parts[2], parts[2])
-                alias[parts[1]] = cur
-                if parts[0] != "R100":  # 순수 이동은 '고침'이 아니다
-                    days.setdefault(cur, set()).add(day)
-            elif parts[0][:1] in "AM" and len(parts) == 2:
-                cur = alias.get(parts[1], parts[1])
-                days.setdefault(cur, set()).add(day)
-    return days
-
-
-def resolve_updated(posts):
-    """updated가 front matter에 없으면 git에서 도출 — 서로 다른 날의 손질이
-    2번 이상이고 마지막 손질이 작성일보다 뒤일 때만 (첫 커밋은 '씀'이지 '고침'이 아니다)."""
-    gitdays = git_updated()
-    for p in posts:
-        if "updated" in p:
-            continue
-        ds = sorted(gitdays.get(p["_path"].relative_to(ROOT).as_posix(), ()))
-        if len(ds) >= 2 and ds[-1] > p["date"]:
-            p["updated"] = ds[-1]
 
 
 # ── 변환 ─────────────────────────────────────────────────────────────────
@@ -325,7 +210,7 @@ def build_pages(posts):
     try:
         for p in posts:
             extra = ["--standalone", "--template", tpl.name, "-V", f"slug={p['slug']}"]
-            if "updated" in p:
+            if p.get("updated", p["date"]) != p["date"]:  # 같은 날 고친 건 표시 안 함
                 extra += ["-V", f"updated={p['updated']}"]
             pandoc(p["_path"], p["lang"], extra=extra, output=OUT / (p["slug"] + ".html"))
     finally:
@@ -412,6 +297,12 @@ def deploy():
 
 
 def main():
+    if sys.argv[1:2] == ["new"]:  # python3 build.py new "제목" → posts/<id>.md
+        pid = secrets.token_hex(4)
+        f = ROOT / "posts" / f"{pid}.md"
+        f.write_text(f'---\nid: {pid}\ntitle: "{" ".join(sys.argv[2:]) or "제목"}"\n'
+                     f"date: {date.today().isoformat()}\nlang: ko\n---\n\n", encoding="utf-8")
+        return print(f)
     with_drafts = "--drafts" in sys.argv
 
     # 검증을 전부 통과한 뒤에만 기존 산출물을 지운다
@@ -422,7 +313,6 @@ def main():
     if len(slugs) != len(set(slugs)):
         sys.exit(f"슬러그 중복: {sorted(s for s in slugs if slugs.count(s) > 1)}")
     posts.sort(key=lambda p: (p["date"], p["slug"]), reverse=True)
-    resolve_updated(posts)
 
     if OUT.exists():
         shutil.rmtree(OUT)
