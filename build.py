@@ -23,8 +23,8 @@ from datetime import date
 from pathlib import Path
 
 # ── 사이트 (새 사이트에 쓸 때 여기만 바꾼다) ─────────────────────────────
-SITE_URL = "https://daesik.dev"
-SITE_TITLE = "daesik.dev"
+SITE_URL = "https://daesiklab.github.io"
+SITE_TITLE = "daesik"
 AUTHOR = "daesik"
 TZ = "+09:00"
 
