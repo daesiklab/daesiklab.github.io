@@ -220,7 +220,8 @@ def build_pages(posts):
 def build_index(posts):
     rows, year = [], None
     for p in posts:
-        y = p["date"][:4]
+        d = p.get("updated", p["date"])
+        y = d[:4]
         if y != year:
             if year:
                 rows.append("</ul>")
@@ -228,7 +229,7 @@ def build_index(posts):
             year = y
         lang = f' lang="{p["lang"]}"' if p["lang"] != "ko" else ""
         draft = ' <span class="draft-tag">draft</span>' if p.get("_draft") else ""
-        rows.append(f'<li><time datetime="{p["date"]}">{p["date"][5:]}</time>'
+        rows.append(f'<li><time datetime="{d}">{d[5:]}</time>'
                     f'<a href="/{p["slug"]}.html"{lang}>{html.escape(p["title"])}</a>{draft}</li>')
     if year:
         rows.append("</ul>")
@@ -312,7 +313,7 @@ def main():
     slugs = [p["slug"] for p in posts]
     if len(slugs) != len(set(slugs)):
         sys.exit(f"슬러그 중복: {sorted(s for s in slugs if slugs.count(s) > 1)}")
-    posts.sort(key=lambda p: (p["date"], p["slug"]), reverse=True)
+    posts.sort(key=lambda p: (p.get("updated", p["date"]), p["slug"]), reverse=True)  # 최근 손댄 글이 위
 
     if OUT.exists():
         shutil.rmtree(OUT)
