@@ -1,6 +1,9 @@
-python3 build.py new 제목
-python3 build.py
+python3 build.py new 제목     # ~/writing/<id>/index.md
+python3 build.py --drafts
 python3 -m http.server -d public
+python3 build.py deploy
+
+draft: true    # 맨 위에 넣으면 안 올라감
 
 ---
 
@@ -23,7 +26,7 @@ python3 -m http.server -d public
 print("hello")
 ```
 
-![캡션](파일.png)
+![캡션](그림.png)    # 그림은 글 폴더에
 
 $e^{i\pi} + 1 = 0$
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """한 호수(號數) 블로그 — 시스템 전부가 이 파일 하나다.
 
-글쓰기:   python3 build.py new 제목 → posts/<id>.md 생김 → 쓰고 → python3 build.py
+글쓰기:   python3 build.py new 제목 → ~/writing/<id>/index.md 생김 → 쓰고 → python3 build.py
+          글 하나 = 폴더 하나. 이미지·첨부파일은 그 폴더에 두고 ![](그림.png)
           (id·hash는 빌드가 새김. 본문이 바뀌면 updated=그날)
-초안:     drafts/에 두면 `--drafts` 빌드에서만 보인다
+초안:     front matter에 draft: true — `--drafts` 빌드에서만 보인다
 미리보기: python3 -m http.server -d public
 배포:     python3 build.py deploy  (소스 push + public/을 pages 브랜치로 force-push)
 
@@ -29,10 +30,10 @@ AUTHOR = "daesik"
 TZ = "+09:00"
 
 LANGS = ("ko", "en", "ja")
-RESERVED = {"index", "atom", "sitemap", "robots", "favicon", "og"}
 KATEX_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"  # 수식 페이지에만 로드됨
 
 ROOT = Path(__file__).resolve().parent
+SRC = Path.home() / "writing"  # 글 원본 (저장소 밖 — 초안이 공개 저장소에 안 올라간다)
 OUT = ROOT / "public"
 
 # ── 디자인 전부 ──────────────────────────────────────────────────────────
@@ -89,9 +90,9 @@ $if(description)$
 $endif$
 <meta property="og:type" content="article">
 <meta property="og:title" content="$title$">
-<meta property="og:url" content=\"""" + SITE_URL + """/$slug$.html">
+<meta property="og:url" content=\"""" + SITE_URL + """/$slug$/">
 <meta property="og:site_name" content=\"""" + SITE_TITLE + """\">""" + OG_IMG + """
-<link rel="canonical" href=\"""" + SITE_URL + """/$slug$.html">
+<link rel="canonical" href=\"""" + SITE_URL + """/$slug$/">
 $if(highlighting-css)$
 <style>
 $highlighting-css$
@@ -139,10 +140,6 @@ def stamp(path, text, key, value):
 
 
 def front_matter(path):
-    if not re.fullmatch(r"[a-z0-9-]+", path.stem):
-        sys.exit(f"{path}: 파일명(슬러그)은 영문 소문자·숫자·하이픈만 — URL·NFC/NFD 문제를 막는다")
-    if path.stem in RESERVED or (ROOT / "static" / (path.stem + ".html")).exists():
-        sys.exit(f"{path}: 슬러그 '{path.stem}'은 예약돼 있다")
     text = path.read_text(encoding="utf-8-sig")
     if not text.startswith("---"):
         sys.exit(f"{path}: front matter(---)가 없다")
@@ -181,7 +178,7 @@ def front_matter(path):
             text = stamp(path, text, "updated", meta["updated"])
         text = stamp(path, text, "hash", body_hash)
     meta["slug"] = meta["id"]
-    meta["url"] = f"{SITE_URL}/{meta['id']}.html"
+    meta["url"] = f"{SITE_URL}/{meta['id']}/"
     meta["_path"] = path
     return meta
 
@@ -212,7 +209,9 @@ def build_pages(posts):
             extra = ["--standalone", "--template", tpl.name, "-V", f"slug={p['slug']}"]
             if p.get("updated", p["date"]) != p["date"]:  # 같은 날 고친 건 표시 안 함
                 extra += ["-V", f"updated={p['updated']}"]
-            pandoc(p["_path"], p["lang"], extra=extra, output=OUT / (p["slug"] + ".html"))
+            d = OUT / p["slug"]
+            shutil.copytree(p["_path"].parent, d, ignore=shutil.ignore_patterns("*.md"))  # 그림·첨부
+            pandoc(p["_path"], p["lang"], extra=extra, output=d / "index.html")
     finally:
         os.unlink(tpl.name)
 
@@ -230,7 +229,7 @@ def build_index(posts):
         lang = f' lang="{p["lang"]}"' if p["lang"] != "ko" else ""
         draft = ' <span class="draft-tag">draft</span>' if p.get("_draft") else ""
         rows.append(f'<li><time datetime="{d}">{d[5:]}</time>'
-                    f'<a href="/{p["slug"]}.html"{lang}>{html.escape(p["title"])}</a>{draft}</li>')
+                    f'<a href="/{p["slug"]}/"{lang}>{html.escape(p["title"])}</a>{draft}</li>')
     if year:
         rows.append("</ul>")
     (OUT / "index.html").write_text(page_index("\n".join(rows)), encoding="utf-8")
@@ -300,16 +299,18 @@ def deploy():
 def main():
     if sys.argv[1:2] == ["new"]:  # python3 build.py new "제목" → posts/<id>.md
         pid = secrets.token_hex(4)
-        f = ROOT / "posts" / f"{pid}.md"
+        f = SRC / pid / "index.md"
+        f.parent.mkdir(parents=True)
         f.write_text(f'---\nid: {pid}\ntitle: "{" ".join(sys.argv[2:]) or "제목"}"\n'
                      f"date: {date.today().isoformat()}\nlang: ko\n---\n\n", encoding="utf-8")
         return print(f)
     with_drafts = "--drafts" in sys.argv
 
     # 검증을 전부 통과한 뒤에만 기존 산출물을 지운다
-    posts = [front_matter(p) for p in sorted((ROOT / "posts").glob("*.md"))]
-    if with_drafts and (ROOT / "drafts").exists():
-        posts += [front_matter(p) | {"_draft": True} for p in sorted((ROOT / "drafts").glob("*.md"))]
+    posts = [front_matter(p) for p in sorted(SRC.glob("*/index.md"))]
+    for p in posts:
+        p["_draft"] = p.get("draft") == "true"
+    posts = [p for p in posts if with_drafts or not p["_draft"]]
     slugs = [p["slug"] for p in posts]
     if len(slugs) != len(set(slugs)):
         sys.exit(f"슬러그 중복: {sorted(s for s in slugs if slugs.count(s) > 1)}")
@@ -321,10 +322,6 @@ def main():
         shutil.copytree(ROOT / "static", OUT)
     else:
         OUT.mkdir()
-    for d in ["posts"] + ["drafts"] * with_drafts:  # 글 옆에 둔 이미지·첨부파일은 그대로 복사
-        for f in (ROOT / d).glob("*"):
-            if f.is_file() and f.suffix != ".md":
-                shutil.copy(f, OUT / f.name)
     (OUT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
     build_pages(posts)
     build_index(posts)
