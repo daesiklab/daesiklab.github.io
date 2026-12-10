@@ -1,9 +1,8 @@
-python3 build.py new 제목     # ~/writing/<id>/index.md
+python3 build.py new 제목     # drafts/<id>/index.md
 python3 build.py --drafts
 python3 -m http.server -d public
 python3 build.py deploy
-
-draft: true    # 맨 위에 넣으면 안 올라감
+mv drafts/<id> posts/       # 공개
 
 ---
 

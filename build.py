@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """한 호수(號數) 블로그 — 시스템 전부가 이 파일 하나다.
 
-글쓰기:   python3 build.py new 제목 → ~/writing/<id>/index.md 생김 → 쓰고 → python3 build.py
+글쓰기:   python3 build.py new 제목 → drafts/<id>/index.md 생김 → 쓰고 → python3 build.py --drafts
           글 하나 = 폴더 하나. 이미지·첨부파일은 그 폴더에 두고 ![](그림.png)
           (id·hash는 빌드가 새김. 본문이 바뀌면 updated=그날)
-초안:     front matter에 draft: true — `--drafts` 빌드에서만 보인다
+공개:     mv drafts/<id> posts/   (drafts/는 gitignore — 공개 저장소에 안 올라간다)
 미리보기: python3 -m http.server -d public
 배포:     python3 build.py deploy  (소스 push + public/을 pages 브랜치로 force-push)
 
@@ -33,7 +33,6 @@ LANGS = ("ko", "en", "ja")
 KATEX_URL = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"  # 수식 페이지에만 로드됨
 
 ROOT = Path(__file__).resolve().parent
-SRC = Path.home() / "writing"  # 글 원본 (저장소 밖 — 초안이 공개 저장소에 안 올라간다)
 OUT = ROOT / "public"
 
 # ── 디자인 전부 ──────────────────────────────────────────────────────────
@@ -299,7 +298,7 @@ def deploy():
 def main():
     if sys.argv[1:2] == ["new"]:  # python3 build.py new "제목" → posts/<id>.md
         pid = secrets.token_hex(4)
-        f = SRC / pid / "index.md"
+        f = ROOT / "drafts" / pid / "index.md"
         f.parent.mkdir(parents=True)
         f.write_text(f'---\nid: {pid}\ntitle: "{" ".join(sys.argv[2:]) or "제목"}"\n'
                      f"date: {date.today().isoformat()}\nlang: ko\n---\n\n", encoding="utf-8")
@@ -307,10 +306,9 @@ def main():
     with_drafts = "--drafts" in sys.argv
 
     # 검증을 전부 통과한 뒤에만 기존 산출물을 지운다
-    posts = [front_matter(p) for p in sorted(SRC.glob("*/index.md"))]
-    for p in posts:
-        p["_draft"] = p.get("draft") == "true"
-    posts = [p for p in posts if with_drafts or not p["_draft"]]
+    posts = [front_matter(p) for p in sorted(ROOT.glob("posts/*/index.md"))]
+    if with_drafts:
+        posts += [front_matter(p) | {"_draft": True} for p in sorted(ROOT.glob("drafts/*/index.md"))]
     slugs = [p["slug"] for p in posts]
     if len(slugs) != len(set(slugs)):
         sys.exit(f"슬러그 중복: {sorted(s for s in slugs if slugs.count(s) > 1)}")
